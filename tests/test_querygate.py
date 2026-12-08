@@ -54,6 +54,9 @@ def test_sql_sandbox_guards_and_dwh_sync(tmp_path: Path) -> None:
         with pytest.raises(ValueError):
             store.execute_safe_query("DROP TABLE finance_kpis")
 
+        with pytest.raises(ValueError):
+            store.execute_safe_query("SELECT * FROM(SELECT * FROM pragma_table_info('finance_kpis'))")
+
         if COMMERCIAL_DWH_DB.exists():
             sync_info = store.sync_from_dwh_sqlite(COMMERCIAL_DWH_DB)
             assert sync_info["finance_rows"] >= 4
@@ -138,3 +141,6 @@ def test_runtime_http_dispatch_ru_ui_and_mcp(tmp_path: Path) -> None:
     metrics = rt.dispatch("GET", "/metrics")[2].decode("utf-8")
     assert "querygate_queries_total" in metrics
     assert "querygate_guardrail_blocks_total" in metrics
+
+    empty_code, _, _ = rt.dispatch("POST", "/api/v1/chat", json.dumps({"prompt": "   ", "role": "viewer"}).encode("utf-8"))
+    assert empty_code == 400

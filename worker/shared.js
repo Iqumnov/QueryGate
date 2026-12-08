@@ -103,10 +103,33 @@ export function createEdgeState() {
 
 const DEFAULT_STATE = createEdgeState();
 
+const SEC_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+};
+
+export function withSecurityHeaders(response) {
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(SEC_HEADERS)) {
+    if (!headers.has(k)) headers.set(k, v);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function jsonResp(payload, status = 200) {
   return new Response(JSON.stringify(payload, null, 2), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      ...SEC_HEADERS,
+    },
   });
 }
 
@@ -191,15 +214,18 @@ export function validateSql(sqlInput) {
   if (!cleaned) return { ok: false, error: "SQL query is empty." };
   if (cleaned.includes(";")) return { ok: false, error: "Stacked SQL statements (';') are prohibited." };
   if (!/^(SELECT|WITH)\b/i.test(cleaned)) return { ok: false, error: "Only read-only SELECT / WITH queries are allowed." };
-  if (BANNED_SQL_KW.test(cleaned)) return { ok: false, error: "Write, DDL, or administrative SQL keywords are prohibited." };
+  if (BANNED_SQL_KW.test(cleaned) || /\b(?:pragma|sqlite|pg_|d1_)[a-z0-9_]*\b/i.test(cleaned)) {
+    return { ok: false, error: "Write, DDL, or administrative SQL keywords are prohibited." };
+  }
   if (BANNED_META_TABLES.test(cleaned)) return { ok: false, error: "System catalog tables (sqlite_master / information_schema) are blocked." };
 
+  const normForScan = cleaned.replace(/\b(FROM|JOIN)\s*\(/gi, "$1 ( ");
   const cteNames = new Set();
-  for (const m of cleaned.matchAll(/\b(?:WITH|,)\s+([A-Za-z_][A-Za-z0-9_]*)\s+AS\s*\(/gi)) {
+  for (const m of normForScan.matchAll(/\b(?:WITH|,)\s+([A-Za-z_][A-Za-z0-9_]*)\s+AS\s*\(/gi)) {
     cteNames.add(m[1].toLowerCase());
   }
 
-  const fromBlocks = [...cleaned.matchAll(/\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_,\s`"]*?)(?=\b(?:WHERE|GROUP|ORDER|LIMIT|OFFSET|HAVING|UNION|ON|USING|JOIN|LEFT|RIGHT|INNER|FULL|CROSS|$))/gi)];
+  const fromBlocks = [...normForScan.matchAll(/\b(?:FROM|JOIN)\s+([A-Za-z_][A-Za-z0-9_,\s`"]*?)(?=\b(?:WHERE|GROUP|ORDER|LIMIT|OFFSET|HAVING|UNION|INTERSECT|EXCEPT|ON|USING|JOIN|LEFT|RIGHT|INNER|FULL|CROSS|$))/gi)];
   const referenced = [];
   for (const blk of fromBlocks) {
     for (const part of blk[1].split(",")) {
@@ -217,10 +243,12 @@ export function validateSql(sqlInput) {
     return { ok: false, error: "OFFSET out of analytical bounds (0..10000)." };
   }
   let safeSql = cleaned;
-  const limMatch = safeSql.match(/\bLIMIT\s+(\d+)\b/i);
+  const limMatch = safeSql.match(/\bLIMIT\s+(-?\d+)\b/i);
   if (limMatch) {
-    const lim = Math.min(100, Math.max(1, Number(limMatch[1])));
-    safeSql = safeSql.replace(/\bLIMIT\s+\d+\b/i, `LIMIT ${lim}`);
+    const rawLim = Number(limMatch[1]);
+    if (rawLim <= 0) return { ok: false, error: "LIMIT must be a positive integer." };
+    const lim = Math.min(100, rawLim);
+    safeSql = safeSql.replace(/\bLIMIT\s+-?\d+\b/i, `LIMIT ${lim}`);
   } else {
     safeSql = `${safeSql} LIMIT 100`;
   }
@@ -264,14 +292,55 @@ function evalWhereClause(row, clause) {
   );
 }
 
+function extractLeadingCte(expr) {
+  const head = expr.match(/^WITH\s+([A-Za-z_][A-Za-z0-9_]*)\s+AS\s*\(/i);
+  if (!head) return null;
+  let depth = 0;
+  let endParen = -1;
+  for (let i = head[0].length - 1; i < expr.length; i += 1) {
+    if (expr[i] === "(") depth += 1;
+    else if (expr[i] === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        endParen = i;
+        break;
+      }
+    }
+  }
+  if (endParen < 0) return null;
+  return {
+    name: head[1].toLowerCase(),
+    inner: expr.slice(head[0].length, endParen).trim(),
+    rest: expr.slice(endParen + 1).trim(),
+  };
+}
+
+function splitTopLevelSelectCols(projRaw) {
+  const items = [];
+  let cur = "";
+  let depth = 0;
+  for (const ch of projRaw) {
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    if (ch === "," && depth === 0) {
+      if (cur.trim()) items.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) items.push(cur.trim());
+  return items;
+}
+
 function evalSimpleSelect(selectStr, envData) {
   let expr = selectStr.trim();
   const ctes = new Map();
   if (/^WITH\b/i.test(expr)) {
-    const m = expr.match(/^WITH\s+([A-Za-z_][A-Za-z0-9_]*)\s+AS\s*\(([\s\S]*?)\)\s+(SELECT[\s\S]*)$/i);
-    if (m) {
-      ctes.set(m[1].toLowerCase(), evalSimpleSelect(m[2].trim(), envData));
-      expr = m[3].trim();
+    const cte = extractLeadingCte(expr);
+    if (cte) {
+      ctes.set(cte.name, evalSimpleSelect(cte.inner, envData));
+      expr = cte.rest;
     }
   }
   const offM = expr.match(/\s+OFFSET\s+(\d+)\s*$/i);
@@ -316,19 +385,33 @@ function evalSimpleSelect(selectStr, envData) {
     for (const grpRows of groups.values()) {
       const rec = {};
       for (const gc of (groupCols || [])) rec[gc] = grpRows[0][gc];
-      for (const item of projRaw.split(",")) {
+      for (const item of splitTopLevelSelectCols(projRaw)) {
         const aliasM = item.match(/\s+AS\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i);
         const colName = aliasM ? aliasM[1] : item.trim();
-        const body = aliasM ? item.slice(0, aliasM.index).trim() : item.trim();
+        let body = aliasM ? item.slice(0, aliasM.index).trim() : item.trim();
+        let roundDigits = null;
+        const roundM = body.match(/^ROUND\(\s*([\s\S]+?)\s*,\s*(\d+)\s*\)$/i);
+        if (roundM) {
+          body = roundM[1].trim();
+          roundDigits = Number(roundM[2]);
+        }
+        let m;
         if (/^COUNT\(\s*\*\s*\)$/i.test(body)) rec[colName] = grpRows.length;
-        else if (/^SUM\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$/i.test(body)) rec[colName] = grpRows.reduce((s, r) => s + Number(r[RegExp.$1] || 0), 0);
-        else if (/^AVG\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$/i.test(body)) rec[colName] = +(grpRows.reduce((s, r) => s + Number(r[RegExp.$1] || 0), 0) / Math.max(1, grpRows.length)).toFixed(2);
-        else if (/^MIN\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$/i.test(body)) rec[colName] = Math.min(...grpRows.map((r) => Number(r[RegExp.$1] || 0)));
-        else if (/^MAX\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$/i.test(body)) rec[colName] = Math.max(...grpRows.map((r) => Number(r[RegExp.$1] || 0)));
-        else if (/SUM\(\s*actual_rub\s*\)\s*-\s*SUM\(\s*budget_rub\s*\)/i.test(body)) {
+        else if ((m = body.match(/^SUM\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$/i))) {
+          rec[colName] = grpRows.reduce((s, r) => s + Number(r[m[1]] || 0), 0);
+        } else if ((m = body.match(/^AVG\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$/i))) {
+          rec[colName] = +(grpRows.reduce((s, r) => s + Number(r[m[1]] || 0), 0) / Math.max(1, grpRows.length)).toFixed(roundDigits ?? 2);
+        } else if ((m = body.match(/^MIN\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$/i))) {
+          rec[colName] = Math.min(...grpRows.map((r) => Number(r[m[1]] || 0)));
+        } else if ((m = body.match(/^MAX\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$/i))) {
+          rec[colName] = Math.max(...grpRows.map((r) => Number(r[m[1]] || 0)));
+        } else if (/SUM\(\s*actual_rub\s*\)\s*-\s*SUM\(\s*budget_rub\s*\)/i.test(body)) {
           const bSum = grpRows.reduce((s, r) => s + Number(r.budget_rub || 0), 0);
           const aSum = grpRows.reduce((s, r) => s + Number(r.actual_rub || 0), 0);
-          rec[colName] = bSum ? +(((aSum - bSum) * 100) / bSum).toFixed(2) : 0;
+          rec[colName] = bSum ? +(((aSum - bSum) * 100) / bSum).toFixed(roundDigits ?? 2) : 0;
+        }
+        if (roundDigits !== null && typeof rec[colName] === "number") {
+          rec[colName] = Number(rec[colName].toFixed(roundDigits));
         }
       }
       grouped.push(rec);
@@ -393,23 +476,43 @@ async function executeMcpTool(name, args, role, env, state) {
   }
   if (name === "get_incident_ticket") {
     const tid = String(args.ticket_id || "").toUpperCase();
-    const row = state.tickets.find((r) => r.ticket_id === tid);
+    let row = null;
+    if (env?.DB) {
+      const dbRes = await env.DB.prepare("SELECT * FROM incident_tickets WHERE ticket_id = ? LIMIT 1").bind(tid).first();
+      row = dbRes || null;
+    } else {
+      row = state.tickets.find((r) => r.ticket_id === tid);
+    }
     if (!row) return { ok: false, error: `Ticket ${tid} not found.` };
     const hits = hybridSearch(`webhook ${row.system_name} ${row.summary}`, 2);
     return { ok: true, rows: [row], details: hits };
   }
   if (name === "create_escalation_ticket") {
-    const tid = `INC-${400 + state.tickets.length + 1}`;
+    const allowedSev = new Set(["P1", "P2", "P3", "P4"]);
+    const sysName = String(args.system_name || "ERP_GW").slice(0, 64);
+    const sevRaw = String(args.severity || "P2").toUpperCase();
+    const severity = allowedSev.has(sevRaw) ? sevRaw : "P2";
+    const summary = String(args.summary || "Escalated issue").slice(0, 200);
+    let tid = `INC-${400 + state.tickets.length + 1}`;
     const newRow = {
       ticket_id: tid,
-      system_name: String(args.system_name || "ERP_GW"),
-      severity: String(args.severity || "P2"),
+      system_name: sysName,
+      severity,
       status: "OPEN",
       sla_minutes: 30,
       elapsed_minutes: 0,
-      summary: String(args.summary || "Escalated issue"),
+      summary,
     };
-    state.tickets.push(newRow);
+    if (env?.DB) {
+      const cntRow = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM incident_tickets").first();
+      tid = `INC-${400 + Number(cntRow?.cnt || 0) + 1}`;
+      newRow.ticket_id = tid;
+      await env.DB.prepare(
+        "INSERT INTO incident_tickets (ticket_id, system_name, severity, status, sla_minutes, elapsed_minutes, summary) VALUES (?, ?, ?, 'OPEN', 30, 0, ?) ON CONFLICT(ticket_id) DO UPDATE SET summary=excluded.summary",
+      ).bind(tid, sysName, severity, summary).run();
+    } else {
+      state.tickets.push(newRow);
+    }
     return { ok: true, rows: [newRow], answer_prefix: `Escalation created: ${tid} (${newRow.system_name}, ${newRow.severity}).` };
   }
   return { ok: false, error: `Unknown tool: ${name}` };
@@ -686,9 +789,32 @@ export async function handleChat(payload, env, state = DEFAULT_STATE) {
     spans,
   };
 
-  if (!skipCache && !blockedAction) state.cache.set(cacheKey, traceObj);
-  state.traces.push({ trace_id: traceId, role, selected_agent: selectedAgent, blocked_action: blockedAction, latency_ms: elapsed });
+  if (!skipCache && !blockedAction) {
+    if (state.cache.size >= 200) {
+      const oldestKey = state.cache.keys().next().value;
+      if (oldestKey !== undefined) state.cache.delete(oldestKey);
+    }
+    state.cache.set(cacheKey, traceObj);
+  }
+  state.traces.push({
+    trace_id: traceId,
+    session_id: sessionId,
+    role,
+    selected_agent: selectedAgent,
+    blocked_action: blockedAction,
+    latency_ms: elapsed,
+  });
   if (state.traces.length > 50) state.traces.shift();
+
+  if (env?.DB) {
+    try {
+      await env.DB.prepare(
+        "INSERT OR IGNORE INTO query_traces (trace_id, session_id, role, selected_agent, blocked_action, latency_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      ).bind(traceId, sessionId, role, selectedAgent, blockedAction, elapsed, new Date().toISOString()).run();
+    } catch {
+      // Trace persistence is best-effort when D1 query_traces table is present
+    }
+  }
 
   return { status: 200, body: traceObj };
 }
@@ -761,6 +887,9 @@ export async function handleApiRequest(request, env = {}, state = DEFAULT_STATE)
   const clean = url.pathname.replace(/\/+$/, "") || "/";
   const method = request.method.toUpperCase();
 
+  if (method === "GET" && clean === "/favicon.ico") {
+    return new Response(null, { status: 204, headers: SEC_HEADERS });
+  }
   if (method === "GET" && clean === "/health") {
     return jsonResp({ status: "ok", service: "querygate", runtime: "cloudflare_worker" });
   }
@@ -781,7 +910,13 @@ export async function handleApiRequest(request, env = {}, state = DEFAULT_STATE)
     });
   }
   if (method === "GET" && clean === "/metrics") {
-    return new Response(buildPrometheusText(state), { headers: { "Content-Type": "text/plain; version=0.0.4; charset=utf-8" } });
+    return new Response(buildPrometheusText(state), {
+      headers: {
+        "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
+        "Cache-Control": "no-store",
+        ...SEC_HEADERS,
+      },
+    });
   }
   if (method === "GET" && clean === "/api/v1/catalog") {
     const docsMap = new Map();
@@ -811,37 +946,77 @@ export async function handleApiRequest(request, env = {}, state = DEFAULT_STATE)
     return jsonResp({ backend: env?.RATE_KV ? "cloudflare_kv" : "edge_memory", hits: state.cacheHits, misses: state.cacheMisses, rate_blocks: state.rateDrops, entries: state.cache.size });
   }
   if (method === "GET" && clean === "/api/v1/traces") {
-    return jsonResp({ traces: state.traces.slice(-25) });
+    const sid = url.searchParams.get("session_id");
+    const items = sid ? state.traces.filter((t) => t.session_id === sid) : state.traces;
+    return jsonResp({ traces: items.slice(-25) });
   }
   if (method === "GET" && clean === "/api/v1/evals/run") {
     return jsonResp(await runGoldenEvals(env));
   }
   if (method === "POST" && clean === "/api/v1/chat") {
+    let rawText;
+    try {
+      rawText = await request.text();
+    } catch (err) {
+      return jsonResp({ error: `Failed to read request body: ${err.message}` }, 400);
+    }
+    if (rawText.length > 32768) {
+      return jsonResp({ error: "Payload exceeds 32 KB safety limit" }, 413);
+    }
     let body;
     try {
-      body = await request.json();
+      body = rawText ? JSON.parse(rawText) : {};
     } catch (err) {
       return jsonResp({ error: `Invalid JSON: ${err.message}` }, 400);
     }
-    const res = await handleChat(body, env, state);
+    const promptTxt = String(body?.prompt || "").trim();
+    if (!promptTxt) {
+      return jsonResp({ error: "Prompt cannot be empty" }, 400);
+    }
+    if (promptTxt.length > 2500) {
+      return jsonResp({ error: "Prompt exceeds 2500 character limit" }, 400);
+    }
+    const role = String(body?.role || "analyst");
+    if (!["viewer", "analyst", "ops_admin"].includes(role)) {
+      return jsonResp({ error: `Invalid RBAC role '${role}'` }, 400);
+    }
+    const res = await handleChat({ ...body, prompt: promptTxt, role }, env, state);
     return jsonResp(res.body, res.status);
   }
   if (method === "POST" && clean === "/api/v1/mcp/rpc") {
-    let req;
+    let rawText;
     try {
-      req = await request.json();
+      rawText = await request.text();
     } catch (err) {
       return jsonResp({ jsonrpc: "2.0", id: null, error: { code: -32700, message: err.message } }, 400);
     }
+    if (rawText.length > 32768) {
+      return jsonResp({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Payload exceeds 32 KB limit" } }, 413);
+    }
+    let req;
+    try {
+      req = JSON.parse(rawText || "{}");
+    } catch (err) {
+      return jsonResp({ jsonrpc: "2.0", id: null, error: { code: -32700, message: err.message } }, 400);
+    }
+    if (!req || req.jsonrpc !== "2.0" || !req.method) {
+      return jsonResp({ jsonrpc: "2.0", id: req?.id ?? null, error: { code: -32600, message: "Invalid JSON-RPC 2.0 request" } }, 400);
+    }
+    if (String(req.method).startsWith("notifications/")) {
+      return req.id !== undefined && req.id !== null
+        ? jsonResp({ jsonrpc: "2.0", id: req.id, result: {} })
+        : new Response(null, { status: 204, headers: SEC_HEADERS });
+    }
     if (req.method === "initialize") {
-      return jsonResp({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: "2024-11-05", serverInfo: { name: "querygate-mcp", version: "1.0.0" } } });
+      return jsonResp({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: "2024-11-05", serverInfo: { name: "querygate-mcp", version: "1.0.0" }, capabilities: { tools: {} } } });
     }
     if (req.method === "tools/list") {
       return jsonResp({ jsonrpc: "2.0", id: req.id, result: { tools: MCP_TOOLS } });
     }
     if (req.method === "tools/call") {
       const p = req.params || {};
-      const out = await executeMcpTool(p.name, p.arguments || {}, p.role || "analyst", env, state);
+      const rpcRole = ["viewer", "analyst", "ops_admin"].includes(p.role) ? p.role : "analyst";
+      const out = await executeMcpTool(p.name, p.arguments || {}, rpcRole, env, state);
       return jsonResp({ jsonrpc: "2.0", id: req.id, result: out });
     }
     return jsonResp({ jsonrpc: "2.0", id: req.id, error: { code: -32601, message: `Unknown method: ${req.method}` } });

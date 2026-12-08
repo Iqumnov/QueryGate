@@ -75,4 +75,46 @@ test("Worker evaluates compound WHERE predicates, Workers AI mode, RBAC, and MCP
 
   const metTxt = await (await handleApiRequest(new Request("https://example.workers.dev/metrics"), {}, state)).text();
   assert.ok(metTxt.includes("querygate_queries_total 1"));
+
+  // Balanced CTE with nested ABS() function executes properly
+  const cteRes = await (
+    await handleApiRequest(
+      new Request("https://example.workers.dev/api/v1/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "WITH breaches AS (SELECT cost_center, variance_pct FROM finance_kpis WHERE ABS(variance_pct) > 5.0) SELECT * FROM breaches",
+          role: "analyst",
+        }),
+      }),
+      {},
+      state,
+    )
+  ).json();
+  assert.ok(cteRes.rows.length >= 2);
+
+  // SQL subquery obfuscation & empty prompt validation fail safely
+  const pragmaRes = await (
+    await handleApiRequest(
+      new Request("https://example.workers.dev/api/v1/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "SELECT * FROM(SELECT * FROM pragma_table_info('finance_kpis'))", role: "ops_admin" }),
+      }),
+      {},
+      state,
+    )
+  ).json();
+  assert.ok(Boolean(pragmaRes.blocked_action));
+
+  const emptyPrompt = await handleApiRequest(
+    new Request("https://example.workers.dev/api/v1/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "   ", role: "viewer" }),
+    }),
+    {},
+    state,
+  );
+  assert.equal(emptyPrompt.status, 400);
 });

@@ -12,7 +12,7 @@ ALLOWED_TABLES = frozenset({"finance_kpis", "logistics_otif", "incident_tickets"
 
 _FORBIDDEN_SQL_RE = re.compile(
     r"\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|PRAGMA|VACUUM|REINDEX|GRANT|REVOKE|"
-    r"LOAD_EXTENSION|RANDOMBLOB|ZEROBLOB|SQLITE_MASTER|SQLITE_SCHEMA|SQLITE_TEMP_MASTER|PG_CATALOG|INFORMATION_SCHEMA)\b",
+    r"LOAD_EXTENSION|RANDOMBLOB|ZEROBLOB|SQLITE_[A-Z0-9_]*|PRAGMA_[A-Z0-9_]*|PG_[A-Z0-9_]*|INFORMATION_SCHEMA)\b",
     re.I,
 )
 _COMMENT_OR_STACK_RE = re.compile(r"--|/\*|\*/|;")
@@ -31,8 +31,10 @@ class SqlSafetyViolation(ValueError):
 
 
 def _extract_referenced_tables(sql: str) -> set[str]:
-    tables: set[str] = {m.group(1).lower() for m in _JOIN_TABLE_RE.finditer(sql)}
-    for from_match in _FROM_CLAUSE_RE.finditer(sql):
+    # Normalize `FROM(` / `JOIN(` so subqueries cannot evade table extraction
+    norm_sql = re.sub(r"\b(FROM|JOIN)\s*\(", r"\1 ( ", sql, flags=re.I)
+    tables: set[str] = {m.group(1).lower() for m in _JOIN_TABLE_RE.finditer(norm_sql)}
+    for from_match in _FROM_CLAUSE_RE.finditer(norm_sql):
         segment = from_match.group(1)
         for item in segment.split(","):
             head = item.strip().split()[0].lower() if item.strip() else ""

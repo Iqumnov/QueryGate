@@ -17,6 +17,15 @@ from .pg_store import read_recent_traces, sync_chunks_to_pgvector
 from .rag import HybridRetriever
 from .sql_sandbox import ALLOWED_TABLES, OpsAnalyticsStore
 
+MAX_API_BODY_BYTES = 65_536
+VALID_ROLES = frozenset({"viewer", "analyst", "ops_admin"})
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+
 PUBLIC_DIR = Path(__file__).resolve().parents[2] / "public"
 
 OPENAPI_SPEC: dict[str, Any] = {
@@ -93,6 +102,8 @@ class QueryGateRuntime:
                     "application/xml; charset=utf-8" if clean.endswith(".xml") else "text/plain; charset=utf-8"
                 )
                 return 200, ctype, asset.read_bytes()
+        if method == "GET" and clean == "/favicon.ico":
+            return 204, "image/x-icon", b""
         if method == "GET" and clean == "/health":
             return 200, "application/json", json.dumps({"status": "ok", "service": "querygate"}).encode("utf-8")
         if method == "GET" and clean == "/openapi.json":
@@ -111,13 +122,23 @@ class QueryGateRuntime:
             return 200, "application/json", json.dumps(rep, ensure_ascii=False).encode("utf-8")
 
         if method == "POST" and clean == "/api/v1/chat":
+            if len(body_bytes) > MAX_API_BODY_BYTES:
+                return 413, "application/json", json.dumps({"error": "Request body exceeds 64 KB limit"}).encode("utf-8")
             try:
                 payload = json.loads(body_bytes.decode("utf-8") or "{}")
             except (json.JSONDecodeError, UnicodeDecodeError) as ex:
                 return 400, "application/json", json.dumps({"error": f"Invalid JSON payload: {ex}"}).encode("utf-8")
+            prompt_txt = str(payload.get("prompt") or "").strip()
+            if not prompt_txt:
+                return 400, "application/json", json.dumps({"error": "Prompt cannot be empty"}).encode("utf-8")
+            if len(prompt_txt) > 2500:
+                return 400, "application/json", json.dumps({"error": "Prompt exceeds 2500 characters"}).encode("utf-8")
+            req_role = str(payload.get("role") or "analyst")
+            if req_role not in VALID_ROLES:
+                return 400, "application/json", json.dumps({"error": f"Invalid role '{req_role}'"}).encode("utf-8")
             trace = self.orchestrator.handle_query(
-                str(payload.get("prompt") or ""),
-                role=str(payload.get("role") or "analyst"),
+                prompt_txt,
+                role=req_role,
                 custom_sql=payload.get("custom_sql"),
                 session_id=payload.get("session_id"),
             )
@@ -125,6 +146,8 @@ class QueryGateRuntime:
             return status, "application/json", json.dumps(asdict(trace), ensure_ascii=False).encode("utf-8")
 
         if method == "POST" and clean == "/api/v1/mcp/rpc":
+            if len(body_bytes) > MAX_API_BODY_BYTES:
+                return 413, "application/json", json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Request body too large"}}).encode("utf-8")
             try:
                 req = json.loads(body_bytes.decode("utf-8") or "{}")
             except (json.JSONDecodeError, UnicodeDecodeError) as ex:
@@ -144,11 +167,18 @@ def create_fastapi_app(kb_dir: str | Path = "knowledge_base", db_path: str | Pat
     rt = QueryGateRuntime(kb_dir=kb_dir, db_path=db_path)
     app = FastAPI(title="QueryGate API", version="1.0.0")
 
+    @app.middleware("http")
+    async def add_security_headers(request, call_next):
+        response = await call_next(request)
+        for hk, hv in SECURITY_HEADERS.items():
+            response.headers.setdefault(hk, hv)
+        return response
+
     class ChatRequest(BaseModel):
-        prompt: str = Field(..., min_length=1)
+        prompt: str = Field(..., min_length=1, max_length=2500)
         role: str = Field(default="analyst", pattern="^(viewer|analyst|ops_admin)$")
-        custom_sql: str | None = None
-        session_id: str | None = None
+        custom_sql: str | None = Field(default=None, max_length=2500)
+        session_id: str | None = Field(default=None, max_length=64)
 
     class McpRpcRequest(BaseModel):
         jsonrpc: str = "2.0"
@@ -175,6 +205,10 @@ def create_fastapi_app(kb_dir: str | Path = "knowledge_base", db_path: str | Pat
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok", "service": "querygate"}
+
+    @app.get("/favicon.ico", status_code=204)
+    def favicon() -> None:
+        return None
 
     @app.get("/metrics", response_class=PlainTextResponse)
     def metrics() -> str:
@@ -234,7 +268,14 @@ def serve_http(
             self._write(status, ctype, body)
 
         def do_POST(self) -> None:
-            ln = int(self.headers.get("Content-Length", "0"))
+            try:
+                ln = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._write(400, "application/json", b'{"error":"Invalid Content-Length"}')
+                return
+            if ln < 0 or ln > MAX_API_BODY_BYTES:
+                self._write(413, "application/json", b'{"error":"Payload exceeds 64 KB limit"}')
+                return
             raw = self.rfile.read(ln) if ln > 0 else b""
             status, ctype, body = rt.dispatch("POST", self.path, raw)
             self._write(status, ctype, body)
@@ -242,7 +283,9 @@ def serve_http(
         def _write(self, status: int, ctype: str, body: bytes) -> None:
             self.send_response(status)
             self.send_header("Content-Type", ctype)
-            self.send_header("X-Content-Type-Options", "nosniff")
+            for hk, hv in SECURITY_HEADERS.items():
+                self.send_header(hk, hv)
+            self.send_header("Cache-Control", "no-store" if self.path.startswith("/api/") else "public, max-age=60")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)

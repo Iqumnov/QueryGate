@@ -16,32 +16,37 @@ export async function runAgentQuery(prompt, role, customSql, sessionId) {
   return data;
 }
 
+async function readJsonSafe(res) {
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || data.detail || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
 export async function fetchCatalog() {
-  const res = await fetch("/api/v1/catalog");
-  return res.json();
+  return readJsonSafe(await fetch("/api/v1/catalog"));
 }
 
 export async function runEvalGate() {
-  const res = await fetch("/api/v1/evals/run");
-  return res.json();
+  return readJsonSafe(await fetch("/api/v1/evals/run"));
 }
 
 export async function fetchMcpTools() {
-  const res = await fetch("/api/v1/mcp/rpc", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-  });
-  return res.json();
+  return readJsonSafe(
+    await fetch("/api/v1/mcp/rpc", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    }),
+  );
 }
 
 export async function fetchTraces() {
-  const res = await fetch("/api/v1/traces");
-  return res.json();
+  return readJsonSafe(await fetch("/api/v1/traces"));
 }
 
 export async function fetchCacheStats() {
-  const res = await fetch("/api/v1/cache/stats");
-  return res.json();
+  return readJsonSafe(await fetch("/api/v1/cache/stats"));
 }
 

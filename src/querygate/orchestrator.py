@@ -234,7 +234,17 @@ class MultiAgentOrchestrator:
                 fn = tc.get("function") or {}
                 t_name = str(fn.get("name") or "")
                 raw_args = fn.get("arguments") or "{}"
-                t_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                try:
+                    t_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args or {})
+                except (json.JSONDecodeError, TypeError, ValueError) as ex:
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": str(tc.get("id") or f"call_{len(tool_calls_used) + 1}"),
+                            "content": json.dumps({"error": f"Invalid tool JSON arguments: {ex}"}, ensure_ascii=False),
+                        }
+                    )
+                    continue
 
                 self._check_rbac(role, t_name)
                 tool_calls_used.append(t_name)
@@ -538,6 +548,8 @@ class MultiAgentOrchestrator:
                     })
 
             if session_id:
+                if session_id not in self.sessions and len(self.sessions) >= 500:
+                    self.sessions.pop(next(iter(self.sessions)))
                 hist_list = self.sessions.setdefault(session_id, [])
                 hist_list.append({"role": "user", "content": redacted_prompt})
                 hist_list.append({"role": "assistant", "content": answer})
@@ -577,6 +589,8 @@ class MultiAgentOrchestrator:
             spans=spans,
         )
         self.traces.append(trace)
+        if len(self.traces) > 2000:
+            del self.traces[:-2000]
         persist_trace_to_postgres(trace)
         return trace
 
