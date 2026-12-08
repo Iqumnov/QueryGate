@@ -11,6 +11,10 @@
     "DEFAULT_LOCALE": "ru",
     "LLM_MODEL": "gpt-4o-mini"
   }
+  // Для публикации на субдомене querygate.iqumnov.com раскомментируйте routes:
+  // "routes": [
+  //   { "pattern": "querygate.iqumnov.com", "custom_domain": true }
+  // ],
   // Опциональные привязки Cloudflare (D1 SQLite, KV для лимитов RPM, Workers AI для генерации ответов):
   // "d1_databases": [{ "binding": "DB", "database_name": "querygate-db", "database_id": "<your-d1-id>" }],
   // "kv_namespaces": [{ "binding": "RATE_KV", "id": "<your-kv-id>" }],
