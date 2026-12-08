@@ -12,7 +12,7 @@ from typing import Any
 from .cache import ResponseCacheAndLimiter
 from .evals.evaluator import run_eval_suite
 from .mcp_server import McpToolServer
-from .orchestrator import MultiAgentOrchestrator
+from .orchestrator import ROLE_PERMISSIONS, MultiAgentOrchestrator
 from .pg_store import read_recent_traces, sync_chunks_to_pgvector
 from .rag import HybridRetriever
 from .sql_sandbox import ALLOWED_TABLES, OpsAnalyticsStore
@@ -152,6 +152,13 @@ class QueryGateRuntime:
                 req = json.loads(body_bytes.decode("utf-8") or "{}")
             except (json.JSONDecodeError, UnicodeDecodeError) as ex:
                 return 400, "application/json", json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(ex)}}).encode("utf-8")
+            if isinstance(req, dict) and req.get("method") == "tools/call":
+                params = req.get("params") or {}
+                if isinstance(params, dict):
+                    rpc_role = str(params.get("role") or "viewer")
+                    t_name = str(params.get("name") or "")
+                    if rpc_role not in VALID_ROLES or t_name not in ROLE_PERMISSIONS[rpc_role]:
+                        return 403, "application/json", json.dumps({"jsonrpc": "2.0", "id": req.get("id"), "error": {"code": -32001, "message": f"RBAC denied for role '{rpc_role}' on tool '{t_name}'"}}).encode("utf-8")
             resp = self.mcp.handle_rpc(req)
             return 200, "application/json", json.dumps(resp or {}, ensure_ascii=False).encode("utf-8")
 
@@ -233,13 +240,21 @@ def create_fastapi_app(kb_dir: str | Path = "knowledge_base", db_path: str | Pat
 
     @app.post("/api/v1/chat")
     def post_chat(body: ChatRequest) -> dict[str, Any]:
-        trace = rt.orchestrator.handle_query(body.prompt, role=body.role, custom_sql=body.custom_sql, session_id=body.session_id)
+        if not body.prompt.strip():
+            raise HTTPException(status_code=400, detail="Prompt cannot be empty")
+        trace = rt.orchestrator.handle_query(body.prompt.strip(), role=body.role, custom_sql=body.custom_sql, session_id=body.session_id)
         if trace.blocked_action and "Rate limit exceeded" in trace.blocked_action:
             raise HTTPException(status_code=429, detail=trace.blocked_action)
         return asdict(trace)
 
     @app.post("/api/v1/mcp/rpc")
     def post_mcp_rpc(body: McpRpcRequest) -> dict[str, Any]:
+        if body.method == "tools/call":
+            params = body.params or {}
+            rpc_role = str(params.get("role") or "viewer")
+            t_name = str(params.get("name") or "")
+            if rpc_role not in VALID_ROLES or t_name not in ROLE_PERMISSIONS[rpc_role]:
+                raise HTTPException(status_code=403, detail=f"RBAC denied for role '{rpc_role}' on tool '{t_name}'")
         return rt.mcp.handle_rpc(body.model_dump()) or {}
 
     return app

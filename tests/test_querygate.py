@@ -144,3 +144,11 @@ def test_runtime_http_dispatch_ru_ui_and_mcp(tmp_path: Path) -> None:
 
     empty_code, _, _ = rt.dispatch("POST", "/api/v1/chat", json.dumps({"prompt": "   ", "role": "viewer"}).encode("utf-8"))
     assert empty_code == 400
+
+    # HTTP MCP tools/call enforces RBAC (omitted role defaults to read-only viewer)
+    mcp_deny_code, _, _ = rt.dispatch(
+        "POST",
+        "/api/v1/mcp/rpc",
+        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create_escalation_ticket", "arguments": {"system_name": "ERP", "severity": "P2", "summary": "test"}}}).encode("utf-8"),
+    )
+    assert mcp_deny_code == 403

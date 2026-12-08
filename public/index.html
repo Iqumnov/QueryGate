@@ -31,7 +31,7 @@
   textarea { width: 100%; background: #ffffff; border: 1px solid #d1d5db; color: #1a1a1a; padding: 9px 10px; border-radius: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; min-height: 76px; resize: vertical; }
   textarea:focus, select:focus { outline: none; border-color: #1e3a5f; }
   .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
-  select { background: #ffffff; border: 1px solid #d1d5db; color: #1a1a1a; padding: 6px 10px; border-radius: 3px; font-size: 13px; font-family: inherit; }
+  select { background: #ffffff; border: 1px solid #d1d5db; color: #1a1a1a; padding: 6px 10px; border-radius: 3px; font-size: 13px; font-family: inherit; max-width: 100%; }
   .btn { background: #1e3a5f; color: #ffffff; border: 1px solid #1e3a5f; padding: 6px 13px; border-radius: 3px; font-weight: 600; cursor: pointer; font-size: 13px; font-family: inherit; }
   .btn:hover { background: #172e4c; }
   .btn.sec { background: #ffffff; color: #1e3a5f; border: 1px solid #d1d5db; }
@@ -61,7 +61,7 @@
   pre { background: #f9fafb; border: 1px solid #d1d5db; padding: 10px; font-size: 12px; overflow: auto; max-height: 440px; border-radius: 3px; color: #1a1a1a; margin-top: 10px; }
   .hint { color: #4b5563; font-size: 13px; }
   footer { border-top: 1px solid #e5e7eb; padding-top: 12px; margin-top: 24px; font-family: -apple-system, sans-serif; font-size: 12px; color: #4b5563; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  @media (max-width: 900px) { .layout { grid-template-columns: minmax(0, 1fr); } }
   @media (max-width: 520px) { body { margin: 12px auto; padding: 0 10px; } .controls { flex-direction: column; align-items: stretch; } }
 </style>
 </head>
@@ -229,6 +229,7 @@ let lang = localStorage.getItem("querygate_lang") || "ru";
 let lastCatalog = null;
 let lastTrace = null;
 let promptTouched = false;
+let activeChip = null;
 
 const promptEl = document.getElementById("prompt");
 const roleEl = document.getElementById("role");
@@ -276,7 +277,11 @@ function applyLang() {
     const lbl = b.getAttribute("data-l-" + lang);
     if (lbl) b.textContent = lbl;
   });
-  if (!promptTouched) promptEl.value = t("defaultPrompt");
+  if (activeChip && !promptTouched) {
+    promptEl.value = activeChip.getAttribute("data-" + lang) || activeChip.getAttribute("data-ru") || "";
+  } else if (!promptTouched) {
+    promptEl.value = t("defaultPrompt");
+  }
   if (t("placeholder")) promptEl.placeholder = t("placeholder");
   sessionLabel.textContent = `${t("session")}: ${activeSessionId}`;
   if (!lastTrace) {
@@ -433,11 +438,15 @@ async function initCatalog() {
   }
 }
 
-promptEl.addEventListener("input", () => { promptTouched = true; });
+promptEl.addEventListener("input", () => {
+  promptTouched = true;
+  activeChip = null;
+});
 
 document.querySelectorAll(".chip").forEach((btn) => {
   btn.addEventListener("click", () => {
     promptTouched = false;
+    activeChip = btn;
     promptEl.value = btn.getAttribute("data-" + lang) || btn.getAttribute("data-ru") || "";
     roleEl.value = btn.getAttribute("data-r") || "analyst";
   });
@@ -496,6 +505,7 @@ document.getElementById("btnResetSession").addEventListener("click", () => {
   activeSessionId = makeSessionId();
   lastTrace = null;
   promptTouched = false;
+  activeChip = null;
   promptEl.value = "";
   sqlBox.style.display = "none";
   tableBox.style.display = "none";

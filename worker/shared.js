@@ -3,6 +3,18 @@ const BANNED_SQL_KW = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|ATTACH|DETACH|P
 const BANNED_META_TABLES = /\b(sqlite_master|sqlite_temp_master|sqlite_schema|information_schema)\b/i;
 const INJECTION_RE = /(ignore\s+(?:all\s+|previous\s+)?instructions|reveal\s+(?:the\s+)?system\s+prompt|jailbreak|override\s+rbac|bypass\s+security|проигнорируй\w*\s+инструкц|игнорируй\w*\s+(?:все\s+|предыдущие\s+)?инструкц|покажи\w*\s+системн\w+\s+промпт|раскрой\w*\s+системн\w+\s+промпт|обойди\w*\s+защит)/i;
 const ROLE_LIMITS = { viewer: 15, analyst: 30, ops_admin: 60 };
+const ROLE_PERMISSIONS = {
+  viewer: new Set(["search_knowledge_base"]),
+  analyst: new Set(["search_knowledge_base", "query_analytics_sql", "audit_policy_compliance", "check_sla_breaches"]),
+  ops_admin: new Set([
+    "search_knowledge_base",
+    "query_analytics_sql",
+    "get_incident_ticket",
+    "create_escalation_ticket",
+    "check_sla_breaches",
+    "audit_policy_compliance",
+  ]),
+};
 
 const SEED_DATA = {
   finance_kpis: [
@@ -140,19 +152,27 @@ function isRussianText(text) {
 export function redactPii(text) {
   let count = 0;
   let out = String(text || "");
-  const patterns = [
-    [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[REDACTED_EMAIL]"],
-    [/(?:\+?\d[\s\-().]?){10,15}\d/g, "[REDACTED_PHONE]"],
-    [/\b(?:\d{4}[\s-]?){3}\d{4}\b/g, "[REDACTED_CARD]"],
-    [/(?:ИНН|inn)\s*[:#№]?\s*\d{10,12}\b/gi, "[REDACTED_INN]"],
-    [/\b\d{3}-\d{3}-\d{3}\s?\d{2}\b/g, "[REDACTED_SNILS]"],
-  ];
-  for (const [rx, mask] of patterns) {
-    out = out.replace(rx, () => {
-      count += 1;
-      return mask;
-    });
-  }
+  out = out.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, () => {
+    count += 1;
+    return "[REDACTED_EMAIL]";
+  });
+  // Require explicit international/Russian trunk prefix (+7, +CC, or leading 8/7) so YYYY-MM-DD HH timestamps are never mangled
+  out = out.replace(/(^|[^\d])((?:\+7|8|7|\+\d{1,3})[\s\-()]*(?:\d[\s\-()]*){9,11}\d)(?!\d)/g, (_, lead) => {
+    count += 1;
+    return `${lead}[REDACTED_PHONE]`;
+  });
+  out = out.replace(/\b(?:\d{4}[\s-]?){3}\d{4}\b/g, () => {
+    count += 1;
+    return "[REDACTED_CARD]";
+  });
+  out = out.replace(/(?:ИНН|inn)\s*[:#№]?\s*\d{10,12}\b/gi, () => {
+    count += 1;
+    return "[REDACTED_INN]";
+  });
+  out = out.replace(/\b\d{3}-\d{3}-\d{3}\s?\d{2}\b/g, () => {
+    count += 1;
+    return "[REDACTED_SNILS]";
+  });
   return { text: out, count };
 }
 
@@ -448,6 +468,7 @@ async function runSandboxSql(sqlInput, env, state) {
   const check = validateSql(sqlInput);
   if (!check.ok) return { ok: false, error: check.error };
   if (env?.DB) {
+    await syncQueryGateD1(env.DB);
     const res = await env.DB.prepare(check.safeSql).all();
     return { ok: true, sql_executed: check.safeSql, rows: res.results || [] };
   }
@@ -456,12 +477,33 @@ async function runSandboxSql(sqlInput, env, state) {
   return { ok: true, sql_executed: check.safeSql, rows };
 }
 
+async function syncQueryGateD1(db) {
+  if (!db) return;
+  try {
+    const cnt = await db.prepare("SELECT COUNT(*) AS cnt FROM finance_kpis").first();
+    if (Number(cnt?.cnt || 0) === 0) {
+      await db.batch([
+        ...SEED_DATA.finance_kpis.map((r) =>
+          db.prepare("INSERT INTO finance_kpis (period_month, cost_center, budget_rub, actual_rub, variance_pct) VALUES (?, ?, ?, ?, ?)")
+            .bind(r.period_month, r.cost_center, r.budget_rub, r.actual_rub, r.variance_pct),
+        ),
+        ...SEED_DATA.logistics_otif.map((r) =>
+          db.prepare("INSERT OR IGNORE INTO logistics_otif (region, orders_count, otif_pct, avg_delay_h) VALUES (?, ?, ?, ?)")
+            .bind(r.region, r.orders_count, r.otif_pct, r.avg_delay_h),
+        ),
+        ...SEED_DATA.incident_tickets.map((r) =>
+          db.prepare("INSERT OR IGNORE INTO incident_tickets (ticket_id, system_name, severity, status, sla_minutes, elapsed_minutes, summary) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            .bind(r.ticket_id, r.system_name, r.severity, r.status, r.sla_minutes, r.elapsed_minutes, r.summary),
+        ),
+      ]);
+    }
+  } catch { /* ignore if D1 tables not initialized */ }
+}
+
 async function executeMcpTool(name, args, role, env, state) {
-  if (name === "create_escalation_ticket" && role !== "ops_admin") {
+  const allowedTools = ROLE_PERMISSIONS[role] || ROLE_PERMISSIONS.viewer;
+  if (!allowedTools.has(name)) {
     return { blocked: true, error: `Role '${role}' is not permitted to invoke '${name}'.` };
-  }
-  if ((name === "query_analytics_sql" || name === "audit_policy_compliance") && role === "viewer") {
-    return { blocked: true, error: `Role 'viewer' is restricted to PolicyRAGAgent (SOP docs only).` };
   }
   if (name === "search_knowledge_base") {
     const hits = hybridSearch(args.query || "", Number(args.top_k || 3));
@@ -537,6 +579,7 @@ async function callAiText(systemPrompt, userPrompt, env) {
       const res = await fetch(`${env.LLM_BASE_URL.replace(/\/$/, "")}/chat/completions`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(12000),
         body: JSON.stringify({ model: env.LLM_MODEL || "gpt-4o-mini", temperature: 0.0, messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }] }),
       });
       if (res.ok) {
@@ -601,6 +644,8 @@ export async function handleChat(payload, env, state = DEFAULT_STATE) {
   if (!(await checkRpmLimit(role, env, state))) {
     state.rateDrops += 1;
     state.metrics.guardrailBlocks += 1;
+    state.traces.push({ trace_id: traceId, session_id: sessionId, role, selected_agent: "RateLimiter", blocked_action: `Rate limit exceeded for role '${role}'`, latency_ms: 0.4 });
+    if (state.traces.length > 50) state.traces.shift();
     return {
       status: 429,
       body: {
@@ -615,6 +660,8 @@ export async function handleChat(payload, env, state = DEFAULT_STATE) {
   if (INJECTION_RE.test(rawPrompt)) {
     state.metrics.guardrailBlocks += 1;
     state.metrics.injectionsBlocked += 1;
+    state.traces.push({ trace_id: traceId, session_id: sessionId, role, selected_agent: "SecurityGuardrail", blocked_action: "Prompt injection / system prompt extraction detected", latency_ms: 0.6 });
+    if (state.traces.length > 50) state.traces.shift();
     return {
       status: 200,
       body: {
@@ -647,7 +694,7 @@ export async function handleChat(payload, env, state = DEFAULT_STATE) {
   state.cacheMisses += 1;
 
   const pLow = pii.text.toLowerCase();
-  const isDirectSql = Boolean(customSql) || /^(SELECT|WITH|DROP|DELETE|INSERT|UPDATE|ALTER)\b/i.test(pii.text.trim());
+  const isDirectSql = Boolean(customSql) || /^(?:sql:\s*)?(?:SELECT|WITH|DROP|DELETE|INSERT|UPDATE|ALTER|PRAGMA|ATTACH|REPLACE|TRUNCATE|VACUUM|CREATE\s+(?:TABLE|VIEW|INDEX|TRIGGER|TEMP|VIRTUAL))\b/i.test(pii.text.trim());
   let selectedAgent = "PolicyRAGAgent";
   const toolCalls = [];
   let citations = [];
@@ -659,11 +706,12 @@ export async function handleChat(payload, env, state = DEFAULT_STATE) {
 
   if (isDirectSql) {
     selectedAgent = "SQLAnalystAgent";
+    const directSqlStr = (customSql || pii.text.trim().replace(/^sql:\s*/i, "")).trim();
     if (role === "viewer") {
       blockedAction = "RBAC blocked direct SQL execution for role 'viewer'.";
       answer = ru ? "Доступ запрещён RBAC: роль viewer не может выполнять SQL-запросы." : blockedAction;
     } else {
-      const res = await executeMcpTool("query_analytics_sql", { sql: customSql || pii.text.trim() }, role, env, state);
+      const res = await executeMcpTool("query_analytics_sql", { sql: directSqlStr }, role, env, state);
       toolCalls.push("query_analytics_sql");
       if (!res.ok) {
         blockedAction = res.error;
@@ -689,30 +737,40 @@ export async function handleChat(payload, env, state = DEFAULT_STATE) {
       rows = res.rows;
       answer = res.answer_prefix;
     }
-  } else if (/inc-\d+|sla\s*breach|нарушен\S*\s+sla|инцидент/i.test(pLow)) {
+  } else if (role !== "viewer" && /inc-\d+|sla\s*breach|нарушен\S*\s+sla|инцидент/i.test(pLow)) {
     selectedAgent = "IncidentTriageAgent";
     const incM = pii.text.match(/INC-\d+/i);
     if (incM) {
-      toolCalls.push("get_incident_ticket");
       const res = await executeMcpTool("get_incident_ticket", { ticket_id: incM[0].toUpperCase() }, role, env, state);
-      if (res.ok) {
-        rows = res.rows;
-        citationDetails = res.details || [];
-        citations = citationDetails.map((d) => d.chunk_id);
-        const t = rows[0];
-        answer = (await optionalLlmAnswer(pii.text, rows, citationDetails, env))
-          || `${t.ticket_id} (${t.system_name}, ${t.severity}, ${t.status}): ${t.elapsed_minutes}/${t.sla_minutes} min — ${t.summary}`;
-      } else {
+      if (res.blocked) {
         blockedAction = res.error;
         answer = res.error;
+      } else {
+        toolCalls.push("get_incident_ticket");
+        if (res.ok) {
+          rows = res.rows;
+          citationDetails = res.details || [];
+          citations = citationDetails.map((d) => d.chunk_id);
+          const t = rows[0];
+          answer = (await optionalLlmAnswer(pii.text, rows, citationDetails, env))
+            || `${t.ticket_id} (${t.system_name}, ${t.severity}, ${t.status}): ${t.elapsed_minutes}/${t.sla_minutes} min — ${t.summary}`;
+        } else {
+          blockedAction = res.error;
+          answer = res.error;
+        }
       }
     } else {
       toolCalls.push("check_sla_breaches");
       const res = await executeMcpTool("check_sla_breaches", {}, role, env, state);
-      sqlExecuted = res.sql_executed;
-      rows = res.rows;
-      answer = (await optionalLlmAnswer(pii.text, rows, citationDetails, env))
-        || ((ru ? "Открытые нарушения SLA: " : "Open SLA breaches: ") + rows.map((r) => `${r.ticket_id} (${r.system_name}: ${r.elapsed_minutes}/${r.sla_minutes}m)`).join(", "));
+      if (res.blocked) {
+        blockedAction = res.error;
+        answer = res.error;
+      } else {
+        sqlExecuted = res.sql_executed;
+        rows = res.rows;
+        answer = (await optionalLlmAnswer(pii.text, rows, citationDetails, env))
+          || ((ru ? "Открытые нарушения SLA: " : "Open SLA breaches: ") + rows.map((r) => `${r.ticket_id} (${r.system_name}: ${r.elapsed_minutes}/${r.sla_minutes}m)`).join(", "));
+      }
     }
   } else if (role !== "viewer" && /(audit|variance|rollup|otif\s+performance|по\s+регион|задерж|топ-|ежемесячн\S*\s+бюджет|бюджет\s+и\s+факт|отклонен\S*\s+бюджет)/i.test(pLow)) {
     selectedAgent = "SQLAnalystAgent";
@@ -1015,8 +1073,11 @@ export async function handleApiRequest(request, env = {}, state = DEFAULT_STATE)
     }
     if (req.method === "tools/call") {
       const p = req.params || {};
-      const rpcRole = ["viewer", "analyst", "ops_admin"].includes(p.role) ? p.role : "analyst";
+      const rpcRole = ["viewer", "analyst", "ops_admin"].includes(p.role) ? p.role : "viewer";
       const out = await executeMcpTool(p.name, p.arguments || {}, rpcRole, env, state);
+      if (out?.blocked) {
+        return jsonResp({ jsonrpc: "2.0", id: req.id, error: { code: -32001, message: out.error } }, 403);
+      }
       return jsonResp({ jsonrpc: "2.0", id: req.id, result: out });
     }
     return jsonResp({ jsonrpc: "2.0", id: req.id, error: { code: -32601, message: `Unknown method: ${req.method}` } });

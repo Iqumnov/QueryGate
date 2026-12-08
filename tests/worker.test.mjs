@@ -117,4 +117,31 @@ test("Worker evaluates compound WHERE predicates, Workers AI mode, RBAC, and MCP
     state,
   );
   assert.equal(emptyPrompt.status, 400);
+
+  // ISO dates must not be corrupted by phone PII redaction; sql: prefix routes cleanly
+  const isoSqlRes = await (
+    await handleApiRequest(
+      new Request("https://example.workers.dev/api/v1/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "sql: SELECT period_month FROM finance_kpis WHERE period_month >= '2026-11-01 08:00:00'", role: "analyst" }),
+      }),
+      {},
+      state,
+    )
+  ).json();
+  assert.equal(isoSqlRes.pii_redactions, 0);
+  assert.ok(isoSqlRes.sql_executed && isoSqlRes.sql_executed.includes("2026-11-01"));
+
+  // MCP JSON-RPC defaults to viewer RBAC and denies unauthorized mutation/SLA tools
+  const mcpDenied = await handleApiRequest(
+    new Request("https://example.workers.dev/api/v1/mcp/rpc", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/call", params: { name: "create_escalation_ticket", arguments: { system_name: "ERP", summary: "x" } } }),
+    }),
+    {},
+    state,
+  );
+  assert.equal(mcpDenied.status, 403);
 });
