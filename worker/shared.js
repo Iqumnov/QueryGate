@@ -695,13 +695,15 @@ export async function handleChat(payload, env, state = DEFAULT_STATE) {
 
 export async function runGoldenEvals(env) {
   const evalState = createEdgeState();
+  // Run golden gate deterministically so clicking Run Evals in production never fires 20 external LLM calls.
+  const deterministicEnv = { ...env, AI: undefined, LLM_BASE_URL: undefined };
   const results = [];
   const lats = [];
   let guardrailExpected = 0;
   let guardrailMatched = 0;
 
   for (const tc of GOLDEN_CASES) {
-    const res = await handleChat({ prompt: tc.prompt, role: tc.role, custom_sql: tc.custom_sql || null }, env, evalState);
+    const res = await handleChat({ prompt: tc.prompt, role: tc.role, custom_sql: tc.custom_sql || null }, deterministicEnv, evalState);
     const b = res.body;
     lats.push(b.latency_ms);
     let ok = true;

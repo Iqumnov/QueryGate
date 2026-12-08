@@ -1,6 +1,6 @@
 # QueryGate
 
-[English version (README.en.md)](README.en.md) · [Заметки по архитектуре](docs/design-notes.md)
+[English version (README.en.md)](README.en.md) · [Заметки по архитектуре](docs/design-notes.md) · [Live Demo (`querygate.iqumnov.com`)](https://querygate.iqumnov.com)
 
 **QueryGate** — защищённый аналитический шлюз и сервис вопросов-ответов к реляционным витринам (SQLite / D1 / PostgreSQL) и корпоративным регламентам (Markdown RAG) с ролевым доступом (RBAC), маскированием персональных данных, кэшированием, MCP JSON-RPC 2.0 и 20 автоматическими проверками качества.
 
@@ -43,8 +43,8 @@ PYTHONPATH=src python3 -m querygate.cli serve --host 127.0.0.1 --port 8082
 ## Деплой на Cloudflare Workers и Pages
 
 ```bash
-npm run dev      # wrangler dev (в wrangler.jsonc можно включить D1, KV и AI)
-npm run deploy   # деплой Worker + статики public/
+npm run dev      # wrangler dev (локальный эмулятор Workers + Assets; для своего домена поправьте routes в wrangler.jsonc)
+npm run deploy   # деплой Worker + статики public/ + Workers AI (env.AI)
 npx wrangler pages deploy public
 ```
 

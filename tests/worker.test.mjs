@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createEdgeState, handleApiRequest, runGoldenEvals } from "../worker/shared.js";
 
-test("Worker runs all 20 bilingual golden eval cases at 100%", async () => {
-  const rep = await runGoldenEvals({});
+test("Worker runs all 20 bilingual golden eval cases deterministically at 100%", async () => {
+  const rep = await runGoldenEvals({ AI: { async run() { throw new Error("evals should not invoke external AI"); } } });
   assert.equal(rep.total_cases, 20);
   assert.equal(rep.passed_cases, 20);
   assert.equal(rep.overall_accuracy_pct, 100);

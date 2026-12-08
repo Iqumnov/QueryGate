@@ -1,6 +1,6 @@
 # QueryGate
 
-[Русская версия (README.md)](README.md) · [Architecture notes (RU)](docs/design-notes.md)
+[Русская версия (README.md)](README.md) · [Architecture notes (RU)](docs/design-notes.md) · [Live Demo (`querygate.iqumnov.com`)](https://querygate.iqumnov.com)
 
 **QueryGate** is a governed SQL and RAG access gateway for analytics marts and corporate SOP documentation, combining RBAC enforcement, PII redaction, Redis/KV rate limiting, SQLite authorizer read-only protection, JSON-RPC 2.0 MCP tools, and a 20-case golden evaluation gate.
 
@@ -25,6 +25,7 @@ PYTHONPATH=src python3 -m querygate.cli serve --host 127.0.0.1 --port 8082
 Cloudflare edge tests & deploy:
 
 ```bash
+# Edit "routes" in wrangler.jsonc to bind your own domain before deploying to another Cloudflare account
 npm test
 npm run deploy
 ```
