@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+output/
+*.sqlite
+eval_report.json
+.wrangler/
+node_modules/
+dist/
+build/
+.env
+.DS_Store

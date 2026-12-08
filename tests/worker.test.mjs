@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createEdgeState, handleApiRequest, runGoldenEvals } from "../worker/shared.js";
+
+test("Worker runs all 20 bilingual golden eval cases at 100%", async () => {
+  const rep = await runGoldenEvals({});
+  assert.equal(rep.total_cases, 20);
+  assert.equal(rep.passed_cases, 20);
+  assert.equal(rep.overall_accuracy_pct, 100);
+  assert.equal(rep.guardrail_block_rate_pct, 100);
+});
+
+test("Worker evaluates compound WHERE predicates, Workers AI mode, RBAC, and MCP tools", async () => {
+  const state = createEdgeState();
+
+  // Compound AND SQL predicate on edge store
+  const andRes = await handleApiRequest(
+    new Request("https://example.workers.dev/api/v1/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: "SELECT region, otif_pct, orders_count FROM logistics_otif WHERE otif_pct < 92.0 AND orders_count > 100 ORDER BY otif_pct ASC",
+        role: "analyst",
+      }),
+    }),
+    {},
+    state,
+  );
+  const andBody = await andRes.json();
+  assert.equal(andBody.rows.length, 2);
+  assert.equal(andBody.rows[0].region, "Yekaterinburg");
+
+  // Workers AI binding path works end-to-end with grounded Text-to-SQL & synthesis
+  const mockAiEnv = {
+    DEFAULT_LOCALE: "ru",
+    AI: {
+      async run(_model, { messages }) {
+        const sys = messages[0].content;
+        if (sys.includes("SQLite SELECT query")) {
+          return { response: "SELECT region, avg_delay_h FROM logistics_otif ORDER BY avg_delay_h DESC LIMIT 2" };
+        }
+        return { response: "Максимальная задержка в Yekaterinburg (9.8 ч) и Saint Petersburg (5.4 ч)." };
+      },
+    },
+  };
+  const aiCat = await (await handleApiRequest(new Request("https://example.workers.dev/api/v1/catalog"), mockAiEnv, createEdgeState())).json();
+  assert.equal(aiCat.mode, "workers_ai");
+
+  const aiChat = await (
+    await handleApiRequest(
+      new Request("https://example.workers.dev/api/v1/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "Покажи топ-2 региона по задержкам доставки", role: "analyst" }),
+      }),
+      mockAiEnv,
+      createEdgeState(),
+    )
+  ).json();
+  assert.ok(aiChat.sql_executed.includes("ORDER BY avg_delay_h DESC LIMIT 2"));
+  assert.equal(aiChat.rows[0].region, "Yekaterinburg");
+
+  const mcp = await (
+    await handleApiRequest(
+      new Request("https://example.workers.dev/api/v1/mcp/rpc", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/list" }),
+      }),
+      {},
+      state,
+    )
+  ).json();
+  assert.equal(mcp.result.tools.length, 6);
+
+  const metTxt = await (await handleApiRequest(new Request("https://example.workers.dev/metrics"), {}, state)).text();
+  assert.ok(metTxt.includes("querygate_queries_total 1"));
+});

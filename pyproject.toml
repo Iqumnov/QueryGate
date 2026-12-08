@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "querygate"
+version = "1.0.0"
+description = "Защищённый SQL/RAG-шлюз по регламентам и инцидентам с MCP, кэшем Redis и sandbox-проверками"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+prod = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "pydantic>=2.8",
+  "psycopg[binary]>=3.2",
+  "redis>=5.0",
+  "httpx>=0.27",
+]
+dev = [
+  "pytest>=8.0",
+]
+
+[project.scripts]
+querygate = "querygate.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

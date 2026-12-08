@@ -1,0 +1,38 @@
+{
+  "title": "QueryGate — Наблюдаемость роутера, Guardrails и кэша",
+  "uid": "querygate-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Обработано запросов",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
+      "targets": [{ "expr": "querygate_queries_total", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "title": "Блокировок безопасности и RBAC",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
+      "targets": [{ "expr": "querygate_guardrail_blocks_total", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "title": "Замаскировано PII-токенов",
+      "type": "stat",
+      "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
+      "targets": [{ "expr": "querygate_pii_redactions_total", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "title": "Средняя задержка (мс)",
+      "type": "gauge",
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
+      "targets": [{ "expr": "querygate_avg_latency_ms", "refId": "A" }]
+    }
+  ]
+}
+
