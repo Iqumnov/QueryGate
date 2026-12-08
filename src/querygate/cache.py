@@ -98,6 +98,8 @@ class ResponseCacheAndLimiter:
         if self._redis is not None:
             self._redis.setex(key, self.ttl_seconds, json.dumps(value, ensure_ascii=False))
             return
+        if key not in self._mem_cache and len(self._mem_cache) >= 500:
+            self._mem_cache.pop(next(iter(self._mem_cache)))
         self._mem_cache[key] = (time.monotonic() + self.ttl_seconds, dict(value))
 
     def stats(self) -> dict[str, Any]:

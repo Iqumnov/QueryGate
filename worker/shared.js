@@ -554,6 +554,7 @@ async function executeMcpTool(name, args, role, env, state) {
       ).bind(tid, sysName, severity, summary).run();
     } else {
       state.tickets.push(newRow);
+      if (state.tickets.length > 50) state.tickets.splice(3, 1);
     }
     return { ok: true, rows: [newRow], answer_prefix: `Escalation created: ${tid} (${newRow.system_name}, ${newRow.severity}).` };
   }
@@ -602,7 +603,8 @@ async function draftSqlWithAi(prompt, env) {
   ].join("\n");
   const raw = await callAiText(schemaPrompt, prompt, env);
   if (!raw) return null;
-  const cleaned = raw.replace(/^```sql\s*|```$/gim, "").trim();
+  const fenced = raw.match(/```(?:sql)?\s*([\s\S]*?)```/i);
+  const cleaned = (fenced ? fenced[1] : raw).replace(/^```sql\s*|```$/gim, "").replace(/;+\s*$/, "").trim();
   return /^(SELECT|WITH)\b/i.test(cleaned) ? cleaned : null;
 }
 
