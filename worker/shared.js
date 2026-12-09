@@ -123,11 +123,13 @@ const SEC_HEADERS = {
 };
 
 export function withSecurityHeaders(response) {
+  if (response.status === 101) return response;
   const headers = new Headers(response.headers);
   for (const [k, v] of Object.entries(SEC_HEADERS)) {
     if (!headers.has(k)) headers.set(k, v);
   }
-  return new Response(response.body, {
+  const body = (response.status === 204 || response.status === 304) ? null : response.body;
+  return new Response(body, {
     status: response.status,
     statusText: response.statusText,
     headers,

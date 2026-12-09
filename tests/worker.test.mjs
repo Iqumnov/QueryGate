@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createEdgeState, handleApiRequest, runGoldenEvals } from "../worker/shared.js";
+import { createEdgeState, handleApiRequest, runGoldenEvals, withSecurityHeaders } from "../worker/shared.js";
 
 test("Worker runs all 20 bilingual golden eval cases deterministically at 100%", async () => {
   const rep = await runGoldenEvals({ AI: { async run() { throw new Error("evals should not invoke external AI"); } } });
@@ -159,4 +159,8 @@ test("Worker evaluates compound WHERE predicates, Workers AI mode, RBAC, and MCP
   ).json();
   assert.ok(offRes.sql_executed.includes("LIMIT 100 OFFSET 1"));
   assert.equal(offRes.rows.length, 3);
+
+  const notMod = withSecurityHeaders(new Response(null, { status: 304 }));
+  assert.equal(notMod.status, 304);
+  assert.equal(notMod.headers.get("X-Content-Type-Options"), "nosniff");
 });
