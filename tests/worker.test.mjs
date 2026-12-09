@@ -144,4 +144,19 @@ test("Worker evaluates compound WHERE predicates, Workers AI mode, RBAC, and MCP
     state,
   );
   assert.equal(mcpDenied.status, 403);
+
+  // OFFSET without LIMIT produces valid LIMIT 100 OFFSET N syntax
+  const offRes = await (
+    await handleApiRequest(
+      new Request("https://example.workers.dev/api/v1/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "SELECT region, otif_pct FROM logistics_otif ORDER BY otif_pct ASC OFFSET 1", role: "analyst" }),
+      }),
+      {},
+      state,
+    )
+  ).json();
+  assert.ok(offRes.sql_executed.includes("LIMIT 100 OFFSET 1"));
+  assert.equal(offRes.rows.length, 3);
 });

@@ -269,6 +269,8 @@ export function validateSql(sqlInput) {
     if (rawLim <= 0) return { ok: false, error: "LIMIT must be a positive integer." };
     const lim = Math.min(100, rawLim);
     safeSql = safeSql.replace(/\bLIMIT\s+-?\d+\b/i, `LIMIT ${lim}`);
+  } else if (/\bOFFSET\s+\d+\b/i.test(safeSql)) {
+    safeSql = safeSql.replace(/\bOFFSET\s+(\d+)\b/i, "LIMIT 100 OFFSET $1");
   } else {
     safeSql = `${safeSql} LIMIT 100`;
   }
@@ -785,9 +787,12 @@ export async function handleChat(payload, env, state = DEFAULT_STATE) {
         || ((ru ? "Превышения SG&A > 5%: " : "SG&A budget variances > 5%: ") + rows.map((r) => `${r.cost_center} (${r.period_month}: +${r.variance_pct}%)`).join(", "));
     } else if (/otif|задерж|регион/i.test(pLow)) {
       toolCalls.push("query_analytics_sql");
+      const fallbackSql = "SELECT region, orders_count, otif_pct, avg_delay_h FROM logistics_otif ORDER BY otif_pct ASC";
       const drafted = await draftSqlWithAi(pii.text, env);
-      const sqlQ = drafted || "SELECT region, orders_count, otif_pct, avg_delay_h FROM logistics_otif ORDER BY otif_pct ASC";
-      const res = await executeMcpTool("query_analytics_sql", { sql: sqlQ }, role, env, state);
+      let res = drafted ? await executeMcpTool("query_analytics_sql", { sql: drafted }, role, env, state) : null;
+      if (!res || !res.ok || (!env?.DB && (!res.rows || !res.rows.length))) {
+        res = await executeMcpTool("query_analytics_sql", { sql: fallbackSql }, role, env, state);
+      }
       if (res.ok) {
         sqlExecuted = res.sql_executed;
         rows = res.rows;

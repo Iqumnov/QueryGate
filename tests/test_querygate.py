@@ -57,6 +57,10 @@ def test_sql_sandbox_guards_and_dwh_sync(tmp_path: Path) -> None:
         with pytest.raises(ValueError):
             store.execute_safe_query("SELECT * FROM(SELECT * FROM pragma_table_info('finance_kpis'))")
 
+        off_res = store.execute_safe_query("SELECT region, otif_pct FROM logistics_otif ORDER BY otif_pct ASC OFFSET 1")
+        assert "LIMIT 100 OFFSET 1" in off_res["sql"]
+        assert len(off_res["rows"]) == 3
+
         if COMMERCIAL_DWH_DB.exists():
             sync_info = store.sync_from_dwh_sqlite(COMMERCIAL_DWH_DB)
             assert sync_info["finance_rows"] >= 4

@@ -76,6 +76,8 @@ def validate_readonly_sql(sql: str, *, max_limit: int = 100) -> str:
 
     if _LIMIT_RE.search(cleaned):
         cleaned = _LIMIT_RE.sub(_clamp_limit, cleaned)
+    elif _OFFSET_RE.search(cleaned):
+        cleaned = _OFFSET_RE.sub(lambda m: f"LIMIT {max_limit} {m.group(0)}", cleaned, count=1)
     else:
         cleaned = f"{cleaned} LIMIT {max_limit}"
     return cleaned
