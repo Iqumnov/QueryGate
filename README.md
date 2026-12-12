@@ -43,8 +43,8 @@ PYTHONPATH=src python3 -m querygate.cli serve --host 127.0.0.1 --port 8082
 ## Деплой на Cloudflare Workers и Pages
 
 ```bash
-npm run dev      # wrangler dev (локальный эмулятор Workers + Assets; для своего домена поправьте routes в wrangler.jsonc)
-npm run deploy   # деплой Worker + статики public/ + Workers AI (env.AI)
+npm run dev      # wrangler dev (локальный эмулятор Workers + Assets)
+npm run deploy   # деплой Worker + статики public/ + Workers AI (env.AI); свой домен подключите в Cloudflare Dashboard -> Domains & Routes
 npx wrangler pages deploy public
 ```
 

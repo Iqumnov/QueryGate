@@ -25,7 +25,7 @@ PYTHONPATH=src python3 -m querygate.cli serve --host 127.0.0.1 --port 8082
 Cloudflare edge tests & deploy:
 
 ```bash
-# Edit "routes" in wrangler.jsonc to bind your own domain before deploying to another Cloudflare account
+# Bind a custom domain in Cloudflare Dashboard -> Domains & Routes (or uncomment "routes" in wrangler.jsonc once your DNS zone is active on Cloudflare)
 npm test
 npm run deploy
 ```

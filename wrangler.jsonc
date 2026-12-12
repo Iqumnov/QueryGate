@@ -4,9 +4,12 @@
   "main": "worker/index.js",
   "compatibility_date": "2026-11-01",
   "workers_dev": true,
-  "routes": [
-    { "pattern": "querygate.iqumnov.com", "custom_domain": true }
-  ],
+  "preview_urls": false,
+  // Подключите свой домен через Cloudflare Dashboard (Domains & Routes -> Add Custom Domain)
+  // или раскомментируйте routes ниже после добавления зоны в Cloudflare DNS:
+  // "routes": [
+  //   { "pattern": "querygate.iqumnov.com", "zone_name": "iqumnov.com", "custom_domain": true }
+  // ],
   "assets": {
     "directory": "./public",
     "binding": "ASSETS"

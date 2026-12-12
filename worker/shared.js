@@ -574,8 +574,11 @@ async function callAiText(systemPrompt, userPrompt, env) {
           { role: "system", content: systemPrompt },
           { role: "user", content: userPrompt },
         ],
+        temperature: 0.0,
+        max_tokens: 260,
       });
-      if (out?.response) return String(out.response).trim();
+      const txt = out?.response || out?.choices?.[0]?.message?.content;
+      if (txt) return String(txt).trim();
     } catch { /* fallback */ }
   }
   const apiKey = env?.QUERYGATE_LLM_API_KEY || env?.LLM_API_KEY;
